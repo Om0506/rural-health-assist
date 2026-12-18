@@ -264,7 +264,7 @@ function ASHADashboard({ userProfile }) {
       if (!resolvedId || !Number.isFinite(Number(resolvedId))) throw new Error('Patient not resolved');
       setShowScanner(false);
       scanSessionRef.current += 1;
-      window.location.assign(`/patient/${resolvedId}`);
+      navigate(`/patient/${resolvedId}`);
       return true;
     } catch (error) {
       console.error('Error resolving scanned QR:', error);
@@ -529,12 +529,10 @@ function ASHADashboard({ userProfile }) {
       <QRScannerModal
         open={showScanner}
         onClose={() => {
-          const hadScanError = Boolean(scanError);
           scanSessionRef.current += 1;
           setShowScanner(false);
           setScanLoading(false);
           setScanError('');
-          if (hadScanError) window.location.assign('/dashboard/asha');
         }}
         onScanSuccess={handleQrScan}
         loading={scanLoading}

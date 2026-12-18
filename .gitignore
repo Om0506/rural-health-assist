@@ -10,6 +10,7 @@ frontend/.env
 # Firebase private files
 *.json
 !firebaseConfigPublicExample.json  # (optional)
+!vercel.json
 
 # Build outputs
 dist
