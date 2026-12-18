@@ -1,28 +1,52 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Html5Qrcode } from 'html5-qrcode';
-import { FaQrcode, FaTimes, FaCamera } from 'react-icons/fa';
+import { FaQrcode, FaTimes, FaCamera, FaUpload } from 'react-icons/fa';
 import Button from './ui/Button';
+import { decodeQrImageFile, decodeVideoFrame } from '../utils/qrDecode';
 
 function QRScannerModal({ open, onClose, onScanSuccess, loading = false, error = '' }) {
-  const [sessionKey, setSessionKey] = useState(0);
   const [cameraReady, setCameraReady] = useState(false);
   const [localError, setLocalError] = useState('');
   const [capturing, setCapturing] = useState(false);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const decoderRef = useRef(null);
-  const decoderRegionId = useMemo(() => `rha-hidden-frame-decoder-${sessionKey}`, [sessionKey]);
+  const fileInputRef = useRef(null);
+  const busyRef = useRef(false);
+  const cooldownUntilRef = useRef(0);
+  const onScanSuccessRef = useRef(onScanSuccess);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onScanSuccessRef.current = onScanSuccess;
+    onCloseRef.current = onClose;
+  }, [onScanSuccess, onClose]);
+
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
 
     let cancelled = false;
-    setSessionKey((prev) => prev + 1);
     setLocalError('');
     setCameraReady(false);
+    setCapturing(false);
+    busyRef.current = false;
+    cooldownUntilRef.current = 0;
 
     const startPreview = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setLocalError('Camera is not supported in this browser. You can upload a QR image instead.');
+        return;
+      }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
@@ -39,13 +63,26 @@ function QRScannerModal({ open, onClose, onScanSuccess, loading = false, error =
         }
 
         streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setCameraReady(true);
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          if (video.readyState < 1) {
+            await new Promise((resolve) => {
+              const onMeta = () => {
+                video.removeEventListener('loadedmetadata', onMeta);
+                resolve();
+              };
+              video.addEventListener('loadedmetadata', onMeta, { once: true });
+            });
+          }
+          if (cancelled) return;
+          await video.play();
+          if (!cancelled) setCameraReady(true);
         }
       } catch {
-        setLocalError('Unable to open camera. Please allow camera permission and try again.');
+        if (!cancelled) {
+          setLocalError('Unable to open camera. Allow camera permission or upload a QR image.');
+        }
       }
     };
 
@@ -53,74 +90,126 @@ function QRScannerModal({ open, onClose, onScanSuccess, loading = false, error =
 
     return () => {
       cancelled = true;
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-      }
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
-      if (decoderRef.current) {
-        decoderRef.current.clear().catch(() => {});
-        decoderRef.current = null;
-      }
+      stopCamera();
+      setCameraReady(false);
     };
-  }, [open]);
+  }, [open, stopCamera]);
 
   useEffect(() => {
     if (!loading) setCapturing(false);
   }, [loading, error]);
 
+  // Continuous auto-scan while camera preview is active.
   useEffect(() => {
-    if (!capturing) return undefined;
-    const timer = setTimeout(() => setCapturing(false), 8000);
-    return () => clearTimeout(timer);
-  }, [capturing]);
+    if (!open || !cameraReady) return undefined;
+
+    let cancelled = false;
+    let timerId = null;
+
+    const tick = async () => {
+      if (cancelled) return;
+
+      const video = videoRef.current;
+      if (
+        video &&
+        !busyRef.current &&
+        !loading &&
+        Date.now() >= cooldownUntilRef.current
+      ) {
+        try {
+          const decodedText = await decodeVideoFrame(video, { thorough: false });
+          if (decodedText && !cancelled && !busyRef.current) {
+            busyRef.current = true;
+            setLocalError('');
+            try {
+              const scanResult = await onScanSuccessRef.current?.(decodedText);
+              if (scanResult === true) {
+                stopCamera();
+                onCloseRef.current?.();
+                return;
+              }
+              cooldownUntilRef.current = Date.now() + 1800;
+            } finally {
+              busyRef.current = false;
+            }
+          }
+        } catch {
+          // Ignore transient frame decode failures during background auto-scan.
+        }
+      }
+
+      if (!cancelled) {
+        timerId = setTimeout(tick, 300);
+      }
+    };
+
+    timerId = setTimeout(tick, 300);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [open, cameraReady, loading, stopCamera]);
+
+  const submitDecodedText = async (decodedText) => {
+    setLocalError('');
+    const scanResult = await onScanSuccessRef.current?.(decodedText);
+    if (scanResult === true) {
+      stopCamera();
+      onCloseRef.current?.();
+      return true;
+    }
+    cooldownUntilRef.current = Date.now() + 1800;
+    return false;
+  };
 
   const handleManualScan = async () => {
-    if (!videoRef.current || capturing) return;
+    if (!videoRef.current || busyRef.current || capturing) return;
+    busyRef.current = true;
     setCapturing(true);
     setLocalError('');
 
     try {
-      const video = videoRef.current;
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('canvas context unavailable');
-
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('frame capture failed');
-
-      const frameFile = new File([blob], 'qr-frame.png', { type: 'image/png' });
-      const decoder = new Html5Qrcode(decoderRegionId);
-      decoderRef.current = decoder;
-
-      const decodedText = await decoder.scanFile(frameFile, true);
-      if (!decodedText) throw new Error('no qr');
-
-      const scanResult = await onScanSuccess?.(decodedText);
-      if (scanResult === true) {
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((track) => track.stop());
-          streamRef.current = null;
-        }
-        onClose?.();
-      } else {
-        setLocalError(error || 'QR not detected. Align the code in the frame and try again.');
+      const decodedText = await decodeVideoFrame(videoRef.current, { thorough: true });
+      if (!decodedText) {
+        setLocalError('QR code not detected. Hold steady and try again.');
+        return;
       }
+      await submitDecodedText(decodedText);
     } catch {
       setLocalError('QR code not detected. Hold steady and try again.');
     } finally {
-      if (decoderRef.current) {
-        decoderRef.current.clear().catch(() => {});
-        decoderRef.current = null;
-      }
+      busyRef.current = false;
       setCapturing(false);
     }
   };
+
+  const handleUploadFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file || busyRef.current) {
+      event.target.value = '';
+      return;
+    }
+    busyRef.current = true;
+    setCapturing(true);
+    setLocalError('');
+
+    try {
+      const decodedText = await decodeQrImageFile(file);
+      await submitDecodedText(decodedText);
+    } catch (err) {
+      if (err?.message === 'QR_DECODE_FAILED') {
+        setLocalError('Could not read QR from image. Please upload a clear QR image.');
+      } else {
+        setLocalError('Unable to process QR code. Please try again.');
+      }
+    } finally {
+      event.target.value = '';
+      busyRef.current = false;
+      setCapturing(false);
+    }
+  };
+
+  const displayedError = error || localError;
 
   return (
     <AnimatePresence>
@@ -175,7 +264,7 @@ function QRScannerModal({ open, onClose, onScanSuccess, loading = false, error =
                   <FaCamera className="w-12 h-12 text-brand-400 animate-pulse-soft" />
                   <p className="text-sm">Starting camera...</p>
                   <p className="text-xs text-slate-400 max-w-xs text-center px-4">
-                    Allow camera access when prompted
+                    Allow camera access when prompted, or upload a QR image below
                   </p>
                 </div>
               )}
@@ -186,25 +275,38 @@ function QRScannerModal({ open, onClose, onScanSuccess, loading = false, error =
               <p className="text-center text-sm text-slate-400">
                 Align the patient QR code inside the frame
               </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleUploadFile}
+                className="hidden"
+              />
               <div className="flex gap-3 max-w-md mx-auto">
                 <Button
                   onClick={handleManualScan}
-                  disabled={!cameraReady || capturing}
+                  disabled={!cameraReady || capturing || loading}
                   loading={capturing || loading}
                   className="flex-1"
                 >
                   {capturing || loading ? 'Scanning...' : 'Scan Now'}
                 </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={capturing || loading}
+                  className="!bg-slate-800 !text-white !border-slate-700"
+                >
+                  <FaUpload className="mr-1.5" />
+                  Upload
+                </Button>
                 <Button variant="ghost" onClick={onClose} className="!bg-slate-800 !text-white !border-slate-700">
                   Cancel
                 </Button>
               </div>
-              <div id={decoderRegionId} className="hidden" />
-              {localError && (
-                <p className="text-center text-sm text-red-400" role="alert">{localError}</p>
-              )}
-              {error && (
-                <p className="text-center text-sm text-red-400" role="alert">{error}</p>
+              {displayedError && (
+                <p className="text-center text-sm text-red-400" role="alert">{displayedError}</p>
               )}
             </div>
           </div>

@@ -116,7 +116,7 @@ export default function VillagerQRCardExport({
                 alt=""
                 width={112}
                 height={112}
-                style={{ display: 'block', width: 112, height: 112 }}
+                style={{ display: 'block', width: 112, height: 112, imageRendering: 'pixelated' }}
               />
             ) : (
               <span style={{ fontSize: 12, color: '#64748b' }}>QR</span>

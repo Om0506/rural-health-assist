@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
 import { FaSearch, FaUpload, FaUser, FaQrcode } from 'react-icons/fa';
 import { qrAPI, userAPI } from '../services/api';
 import QRScannerModal from './QRScannerModal';
+import { decodeQrImageFile } from '../utils/qrDecode';
 
 function PatientIdentifier({ initialPatientId = '', onResolved }) {
   const [patientId, setPatientId] = useState(initialPatientId ? String(initialPatientId) : '');
@@ -46,14 +46,16 @@ function PatientIdentifier({ initialPatientId = '', onResolved }) {
   };
 
   const handleScanSuccess = async (decodedText) => {
-    if (loading) return;
+    if (loading) return false;
     setLoading(true);
     setError('');
     try {
       await resolveAndLoadPatient(decodedText);
       setShowScanner(false);
+      return true;
     } catch (err) {
       setError(err?.response?.data?.error || 'Unable to read this QR. Try another code.');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -64,12 +66,15 @@ function PatientIdentifier({ initialPatientId = '', onResolved }) {
     if (!file) return;
     setLoading(true);
     setError('');
-    const reader = new Html5Qrcode('rha-hidden-file-scanner');
     try {
-      const decodedText = await reader.scanFile(file, true);
+      const decodedText = await decodeQrImageFile(file);
       await resolveAndLoadPatient(decodedText);
     } catch (err) {
-      setError('Could not scan QR from image. Please upload a clear QR image.');
+      if (err?.message === 'QR_DECODE_FAILED') {
+        setError('Could not scan QR from image. Please upload a clear QR image.');
+      } else {
+        setError(err?.response?.data?.error || 'Unable to resolve patient from this QR code.');
+      }
     } finally {
       event.target.value = '';
       setLoading(false);
@@ -82,8 +87,6 @@ function PatientIdentifier({ initialPatientId = '', onResolved }) {
         <FaUser className="text-blue-600" />
         <h3 className="font-semibold">Identify Patient</h3>
       </div>
-
-      <div id="rha-hidden-file-scanner" className="hidden" />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-3">
         <button type="button" onClick={() => setShowScanner(true)} className="inline-flex justify-center items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700">

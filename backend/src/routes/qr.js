@@ -110,42 +110,6 @@ router.post('/generate', authenticateUser, async (req, res) => {
       return res.status(403).json({ error: 'You can only generate QR codes for yourself' });
     }
 
-    const profileResult = await query(
-      `SELECT 
-        full_name,
-        age,
-        gender,
-        phone,
-        address,
-        village_name,
-        emergency_contact,
-        family_id,
-        height_cm,
-        weight_kg,
-        bp_systolic,
-        bp_diastolic,
-        heart_rate,
-        temperature,
-        blood_sugar,
-        spo2,
-        existing_diseases,
-        allergies,
-        past_surgeries,
-        smoker,
-        alcohol_consumption,
-        activity_level,
-        eating_pattern,
-        covid_vaccination_status,
-        tetanus_vaccine_date,
-        other_vaccinations,
-        updated_at
-      FROM villager_profiles
-      WHERE user_id = $1`,
-      [userId]
-    );
-
-    const villagerProfile = profileResult.rows[0];
-
     const qrPayload = {
       type: 'RHA_HEALTH_CARD',
       patient_id: Number(userId),
@@ -155,50 +119,13 @@ router.post('/generate', authenticateUser, async (req, res) => {
       generatedAt: new Date().toISOString()
     };
 
-    if (villagerProfile) {
-      qrPayload.profile = {
-        fullName: villagerProfile.full_name,
-        age: villagerProfile.age,
-        gender: villagerProfile.gender,
-        phoneNumber: villagerProfile.phone,
-        address: villagerProfile.address,
-        villageName: villagerProfile.village_name,
-        emergencyContact: villagerProfile.emergency_contact,
-        familyId: villagerProfile.family_id,
-        vitals: {
-          heightCm: villagerProfile.height_cm,
-          weightKg: villagerProfile.weight_kg,
-          bloodPressure: villagerProfile.bp_systolic && villagerProfile.bp_diastolic
-            ? `${villagerProfile.bp_systolic}/${villagerProfile.bp_diastolic}`
-            : null,
-          heartRate: villagerProfile.heart_rate,
-          bodyTemperature: villagerProfile.temperature,
-          bloodSugar: villagerProfile.blood_sugar,
-          spo2: villagerProfile.spo2
-        },
-        medicalHistory: {
-          existingDiseases: villagerProfile.existing_diseases || [],
-          allergies: villagerProfile.allergies || [],
-          pastSurgeries: villagerProfile.past_surgeries
-        },
-        lifestyle: {
-          isSmoker: villagerProfile.smoker,
-          alcoholConsumption: villagerProfile.alcohol_consumption,
-          activityLevel: villagerProfile.activity_level,
-          eatingPattern: villagerProfile.eating_pattern
-        },
-        vaccinations: {
-          covidVaccinationStatus: villagerProfile.covid_vaccination_status,
-          tetanusVaccineDate: villagerProfile.tetanus_vaccine_date,
-          otherVaccinations: villagerProfile.other_vaccinations
-        },
-        lastUpdated: villagerProfile.updated_at
-      };
-    }
-
     const qrData = JSON.stringify(qrPayload);
 
-    const qrCodeUrl = await QRCode.toDataURL(qrData);
+    const qrCodeUrl = await QRCode.toDataURL(qrData, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 320
+    });
 
     const existingQR = await query('SELECT * FROM qrcodes WHERE user_id = $1', [userId]);
 
